@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Flipper 无线打字机 · RPC 版</title>
+<style>
+  :root{
+    --bg:#0e1015; --card:#191c24; --card2:#11141a; --fg:#e9ecf3; --dim:#8b93a7;
+    --acc:#ff8a3d; --ok:#3ddc84; --err:#ff5a76; --line:#262b36;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:14px;background:var(--bg);color:var(--fg);
+       font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif}
+  .wrap{max-width:720px;margin:0 auto}
+  h1{font-size:18px;margin:0 0 3px;font-weight:650}
+  .sub{font-size:12px;color:var(--dim);margin-bottom:14px;line-height:1.7}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:15px;margin-bottom:11px}
+  .card h2{font-size:12.5px;margin:0 0 11px;color:var(--dim);font-weight:600;letter-spacing:.5px}
+  button{width:100%;padding:13px;border:0;border-radius:10px;font-size:15px;font-weight:650;
+         color:#14161c;background:var(--acc);margin-bottom:8px;cursor:pointer;transition:.12s}
+  button:active{transform:scale(.985)}
+  button:disabled{opacity:.35;cursor:not-allowed}
+  button.ghost{background:#242936;color:var(--fg)}
+  button.sm{padding:10px;font-size:13px}
+  .row{display:flex;gap:8px}
+  .row>*{flex:1}
+  textarea,input[type=text]{width:100%;background:var(--card2);color:var(--fg);
+      border:1px solid var(--line);border-radius:10px;padding:11px;font-size:14px;line-height:1.7;
+      font-family:ui-monospace,"SF Mono",Menlo,monospace;resize:vertical}
+  textarea:focus,input:focus{outline:none;border-color:var(--acc)}
+  label.lbl{display:block;font-size:12px;color:var(--dim);margin:11px 0 6px}
+  .badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;
+         background:#242936;color:var(--dim);vertical-align:middle}
+  .badge.on{background:rgba(61,220,132,.15);color:var(--ok)}
+  .badge.off{background:rgba(255,90,118,.15);color:var(--err)}
+  #log{background:var(--card2);border-radius:10px;padding:11px;height:190px;overflow:auto;
+       font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.65;white-space:pre-wrap}
+  .ok{color:var(--ok)}.err{color:var(--err)}.dim{color:var(--dim)}.acc{color:var(--acc)}
+  .note{font-size:12px;color:var(--dim);line-height:1.8;margin-top:9px}
+  code{background:#242936;padding:1px 5px;border-radius:5px;font-size:11.5px;color:#ffd3a8}
+  .stat{font-size:11.5px;color:var(--dim);margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Flipper 无线打字机 <span id="st" class="badge">未连接</span></h1>
+  <div class="sub">手机蓝牙 → 写入脚本 → 启动 Bad USB → 模拟按 OK → 电脑出字</div>
+
+  <div class="card">
+    <h2>① 连接设备</h2>
+    <button id="btnConn">连接 Flipper</button>
+    <div class="note">需要 Android 版 Chrome / Edge，且页面必须是 <b>https</b> 打开。先点连接，再打开 Flipper 的蓝牙。</div>
+  </div>
+
+  <div class="card">
+    <h2>② 编辑脚本内容</h2>
+    <label class="lbl">要敲进电脑的内容（只能是 ASCII，中文请先转拼音）</label>
+    <textarea id="txt" rows="6" placeholder="DELAY 800&#10;STRING huan zhe zhu su tou tong san tian&#10;ENTER"></textarea>
+    <label class="lbl">脚本文件名（写入 SD 卡 /ext/badusb/）</label>
+    <input type="text" id="fname" value="wire.txt">
+    <div class="stat" id="stat">—</div>
+  </div>
+
+  <div class="card">
+    <h2>③ 执行</h2>
+    <button id="btnRun">写入 + 启动 + 打字（一键）</button>
+    <div class="row">
+      <button class="ghost sm" id="btnWrite">只写文件</button>
+      <button class="ghost sm" id="btnPing">Ping 测试</button>
+    </div>
+    <div class="note">前提：Flipper 已用 <b>USB 线插在电脑上</b>；Bad USB 的接口设置为 <b>USB</b>。</div>
+  </div>
+
+  <div class="card">
+    <h2>日志</h2>
+    <div id="log"></div>
+  </div>
+
+  <div class="card">
+    <h2>部署（只需一次）</h2>
+    <div class="note">
+      1. GitHub 新建 public 仓库 → 上传本文件并改名为 <code>index.html</code><br>
+      2. 仓库 Settings → Pages → Source 选 <code>main</code> / <code>root</code> → Save<br>
+      3. 等 1 分钟，手机打开 <code>https://用户名.github.io/仓库名/</code><br>
+      4. 以后都是打开这个网址即用，不用再配
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  var SVC = "8fe5b3d5-2e7f-4a98-2a48-7accb0fe0000";
+  var CH_RX = "19ed82ae-ed21-4c9d-4145-228e62fe0000";
+  var CH_TX = "19ed82ae-ed21-4c9d-4145-228e61fe0000";
+
+  var device = null, rxChar = null, txChar = null, connected = false;
+  var cmdId = 0;
+
+  var $ = function(id){ return document.getElementById(id); };
+  var logEl = $("log"), stEl = $("st");
+
+  function log(msg, cls){
+    var t = new Date().toLocaleTimeString();
+    var s = document.createElement("span");
+    if (cls) s.className = cls;
+    s.textContent = "[" + t + "] " + msg + "\n";
+    logEl.appendChild(s);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+
+  function varint(v){
+    var out = [];
+    v = v >>> 0;
+    while (v > 0x7f){ out.push((v & 0x7f) | 0x80); v = v >>> 7; }
+    out.push(v);
+    return out;
+  }
+  function tag(field, wire){ return varint(field * 8 + wire); }
+  function lenField(field, bytes){ return tag(field, 2).concat(varint(bytes.length), bytes); }
+  function uintField(field, v){ return tag(field, 0).concat(varint(v)); }
+  function strBytes(s){
+    var enc = new TextEncoder().encode(s);
+    return Array.prototype.slice.call(enc);
+  }
+
+  function buildWriteFrames(path, text, id){
+    var all = strBytes(text);
+    var CHUNK = 150;
+    var chunks = [];
+    if (all.length === 0){
+      chunks.push([]);
+    } else {
+      for (var i = 0; i < all.length; i += CHUNK){
+        chunks.push(all.slice(i, i + CHUNK));
+      }
+    }
+    return chunks.map(function(chunk, idx){
+      var fileMsg = lenField(4, chunk);
+      var body = [];
+      if (idx === 0) body = body.concat(lenField(1, strBytes(path)));
+      body = body.concat(lenField(2, fileMsg));
+      var hasNext = (idx < chunks.length - 1) ? 1 : 0;
+      return []
+        .concat(uintField(1, id))
+        .concat(uintField(3, hasNext))
+        .concat(tag(11, 2), varint(body.length), body);
+    });
+  }
+
+  function buildStart(name, args, id){
+    var body = lenField(1, strBytes(name)).concat(lenField(2, strBytes(args)));
+    return []
+      .concat(uintField(1, id))
+      .concat(tag(16, 2), varint(body.length), body);
+  }
+
+  function buildInput(key, type, id){
+    var body = uintField(1, key).concat(uintField(2, type));
+    return []
+      .concat(uintField(1, id))
+      .concat(tag(23, 2), varint(body.length), body);
+  }
+
+  function buildPing(id){
+    return uintField(1, id).concat(tag(5, 2), [0]);
+  }
+
+  function sendFrame(payload){
+    if (payload.length > 254) throw new Error("帧过长：" + payload.length);
+    var frame = new Uint8Array([payload.length].concat(payload));
+    var p = Promise.resolve();
+    for (var i = 0; i < frame.length; i += 20){
+      (function(slice){
+        p = p.then(function(){
+          var fn = rxChar.writeValueWithoutResponse
+            ? rxChar.writeValueWithoutResponse(slice)
+            : rxChar.writeValue(slice);
+          return Promise.resolve(fn).then(function(){ return sleep(10); });
+        });
+      })(frame.slice(i, i + 20));
+    }
+    return p;
+  }
+
+  function nextId(){ cmdId = (cmdId + 1) % 200; if (cmdId === 0) cmdId = 1; return cmdId; }
+
+  $("btnConn").onclick = function(){
+    if (!navigator.bluetooth){
+      stEl.textContent = "不支持";
+      stEl.className = "badge off";
+      log("浏览器不支持 Web Bluetooth。要用 Android Chrome，且以 https 打开本页。", "err");
+      return;
+    }
+    log("搜索设备中…（弹窗里选你的 Flipper）");
+    navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [SVC]
+    }).then(function(dev){
+      device = dev;
+      log("已选：" + (dev.name || "(无名)"));
+      return dev.gatt.connect();
+    }).then(function(server){
+      return server.getPrimaryService(SVC);
+    }).then(function(svc){
+      return Promise.all([
+        svc.getCharacteristic(CH_RX),
+        svc.getCharacteristic(CH_TX)
+      ]);
+    }).then(function(cs){
+      rxChar = cs[0];
+      txChar = cs[1];
+      return txChar.startNotifications();
+    }).then(function(){
+      txChar.addEventListener("characteristicvaluechanged", function(e){
+        var u8 = new Uint8Array(e.target.value.buffer);
+        var hex = Array.prototype.map.call(u8, function(b){
+          return ("0" + b.toString(16)).slice(-2);
+        }).join(" ");
+        log("< " + u8.length + "B  " + hex, "dim");
+      });
+      connected = true;
+      stEl.textContent = "已连接";
+      stEl.className = "badge on";
+      log("通道就绪 RX=" + CH_RX.slice(-12) + " TX=" + CH_TX.slice(-12), "ok");
+    }).catch(function(e){
+      stEl.textContent = "失败";
+      stEl.className = "badge off";
+      log("连接失败：" + e.message, "err");
+    });
+  };
+
+  function refreshStat(){
+    var bytes = strBytes($("txt").value).length;
+    var frames = Math.max(1, Math.ceil(bytes / 150));
+    $("stat").textContent = "内容 " + bytes + " 字节 · 分 " + frames + " 帧发送";
+  }
+  $("txt").addEventListener("input", refreshStat);
+  refreshStat();
+
+  $("btnPing").onclick = function(){
+    if (!connected){ log("先连接设备", "err"); return; }
+    var id = nextId();
+    log("→ Ping command_id=" + id);
+    sendFrame(buildPing(id)).then(function(){
+      log("已发送，看有没有回包", "dim");
+    }).catch(function(e){ log("失败：" + e.message, "err"); });
+  };
+
+  function doWrite(path, text){
+    var id = nextId();
+    var frames = buildWriteFrames(path, text, id);
+    log("写入 " + path + "（" + strBytes(text).length + " 字节，" +
+        frames.length + " 帧，command_id=" + id + "）");
+    var p = Promise.resolve();
+    frames.forEach(function(f, i){
+      p = p.then(function(){
+        log("  帧 " + (i + 1) + "/" + frames.length + " · " + f.length + "B", "dim");
+        return sendFrame(f).then(function(){ return sleep(35); });
+      });
+    });
+    return p.then(function(){
+      log("写入完成，等设备确认…", "dim");
+      return sleep(500);
+    }).then(function(){
+      log("文件已写入", "ok");
+    }).catch(function(e){
+      log("写入失败：" + e.message, "err");
+      throw e;
+    });
+  }
+
+  $("btnWrite").onclick = function(){
+    if (!connected){ log("先连接设备", "err"); return; }
+    var path = "/ext/badusb/" + (($("fname").value || "wire.txt").replace(/[^\w.\-]/g, "") || "wire.txt");
+    doWrite(path, $("txt").value);
+  };
+
+  $("btnRun").onclick = function(){
+    if (!connected){ log("先连接设备", "err"); return; }
+    var btn = $("btnRun");
+    btn.disabled = true;
+    var path = "/ext/badusb/" + (($("fname").value || "wire.txt").replace(/[^\w.\-]/g, "") || "wire.txt");
+
+    doWrite(path, $("txt").value)
+      .then(function(){
+        log("启动 Bad USB，参数=脚本路径");
+        return sendFrame(buildStart("Bad USB", path, nextId()));
+      })
+      .then(function(){
+        log("等应用起来（1.8s）…", "dim");
+        return sleep(1800);
+      })
+      .then(function(){
+        log("模拟按 OK");
+        return sendFrame(buildInput(4, 2, nextId()));
+      })
+      .then(function(){
+        log("完成。看电脑上的记事本。", "ok");
+      })
+      .catch(function(e){
+        log("流程中断：" + e.message, "err");
+      })
+      .then(function(){
+        btn.disabled = false;
+      });
+  };
+
+  log("就绪。先插好 USB，再点「连接 Flipper」。", "dim");
+})();
+</script>
+</body>
+</html>
