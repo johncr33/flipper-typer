@@ -50,7 +50,8 @@
   <div class="card">
     <h2>① 连接设备</h2>
     <button id="btnConn">连接 Flipper</button>
-    <div class="note">需要 Android 版 Chrome / Edge，且页面必须是 <b>https</b> 打开。先点连接，再打开 Flipper 的蓝牙。</div>
+    <button class="ghost sm" id="btnScanAll">搜不到？扫描全部蓝牙设备</button>
+    <div class="note">需要 Android 版 Chrome / Edge，页面必须是 <b>https</b> 打开。按钮只列出带 Flipper 协议的设备。</div>
   </div>
 
   <div class="card">
@@ -188,50 +189,96 @@
 
   function nextId(){ cmdId = (cmdId + 1) % 200; if (cmdId === 0) cmdId = 1; return cmdId; }
 
-  $("btnConn").onclick = function(){
+  function friendlyError(e){
+    var m = e && e.message ? e.message : String(e);
+    if (m.indexOf("User cancelled") >= 0) return "你取消了选择";
+    if (m.indexOf("No Services matching") >= 0) return "这个设备不是海豚（它没有 Flipper 的协议服务），请重选 FDT873L";
+    if (m.indexOf("already in progress") >= 0) return "上次连接还没结束，等 3 秒再点";
+    if (m.indexOf("disconnected") >= 0) return "链路被断开，海豚可能不在主菜单，或蓝牙被别的 App 占用";
+    if (m.indexOf("NotFound") >= 0) return "没找到设备，海豚可能没在广播";
+    return m;
+  }
+
+  function handleDevice(dev){
+    device = dev;
+    var nm = dev.name || "(无名)";
+    log("已选：" + nm + "  地址 " + (dev.id || "?"));
+    if (nm.indexOf("FDT") < 0 && nm.toLowerCase().indexOf("flipper") < 0){
+      log("⚠ 这个名字不像海豚。如果你选错设备，点「搜不到？」重新扫描。", "err");
+    }
+    var srvRef = null;
+    return dev.gatt.connect()
+      .then(function(server){ srvRef = server; return server.getPrimaryService(SVC); })
+      .then(function(svc){
+        return Promise.all([
+          svc.getCharacteristic(CH_RX),
+          svc.getCharacteristic(CH_TX)
+        ]);
+      })
+      .then(function(cs){
+        rxChar = cs[0];
+        txChar = cs[1];
+        return txChar.startNotifications();
+      })
+      .then(function(){
+        txChar.addEventListener("characteristicvaluechanged", function(e){
+          var u8 = new Uint8Array(e.target.value.buffer);
+          var hex = Array.prototype.map.call(u8, function(b){
+            return ("0" + b.toString(16)).slice(-2);
+          }).join(" ");
+          log("< " + u8.length + "B  " + hex, "dim");
+        });
+        connected = true;
+        stEl.textContent = "已连接";
+        stEl.className = "badge on";
+        log("通道就绪 RX=" + CH_RX.slice(-12) + " TX=" + CH_TX.slice(-12), "ok");
+        log("下一步：点「Ping 测试」验证。", "ok");
+      })
+      .catch(function(e){
+        connected = false;
+        stEl.textContent = "失败";
+        stEl.className = "badge off";
+        log("连接失败：" + friendlyError(e), "err");
+        if (srvRef){
+          log("正在读取该设备实际提供的服务…", "dim");
+          srvRef.getPrimaryServices().then(function(list){
+            var ids = list.map(function(s){ return s.uuid; });
+            log("共 " + ids.length + " 个服务：", "acc");
+            ids.forEach(function(u){ log("  " + u, "dim"); });
+            if (ids.join(" ").indexOf("8fe5b3d5") < 0){
+              log("→ 里面没有海豚的协议服务：请把 Flipper 退到主菜单后重连。", "err");
+            }
+          }).catch(function(){ log("读取服务列表失败", "dim"); });
+        }
+      });
+  }
+
+  function pickAndConnect(useFilter){
     if (!navigator.bluetooth){
       stEl.textContent = "不支持";
       stEl.className = "badge off";
       log("浏览器不支持 Web Bluetooth。要用 Android Chrome，且以 https 打开本页。", "err");
       return;
     }
-    log("搜索设备中…（弹窗里选你的 Flipper）");
-    navigator.bluetooth.requestDevice({
-      acceptAllDevices: true,
-      optionalServices: [SVC]
-    }).then(function(dev){
-      device = dev;
-      log("已选：" + (dev.name || "(无名)"));
-      return dev.gatt.connect();
-    }).then(function(server){
-      return server.getPrimaryService(SVC);
-    }).then(function(svc){
-      return Promise.all([
-        svc.getCharacteristic(CH_RX),
-        svc.getCharacteristic(CH_TX)
-      ]);
-    }).then(function(cs){
-      rxChar = cs[0];
-      txChar = cs[1];
-      return txChar.startNotifications();
-    }).then(function(){
-      txChar.addEventListener("characteristicvaluechanged", function(e){
-        var u8 = new Uint8Array(e.target.value.buffer);
-        var hex = Array.prototype.map.call(u8, function(b){
-          return ("0" + b.toString(16)).slice(-2);
-        }).join(" ");
-        log("< " + u8.length + "B  " + hex, "dim");
+    var opts = useFilter
+      ? { filters: [{ services: [SVC] }], optionalServices: [SVC] }
+      : { acceptAllDevices: true, optionalServices: [SVC] };
+    log("搜索设备中…");
+    navigator.bluetooth.requestDevice(opts)
+      .then(handleDevice)
+      .catch(function(e){
+        if (useFilter){
+          log("按协议过滤没找到设备，可能是海豚没在广播。换「扫描全部蓝牙设备」再试。", "err");
+        } else {
+          log("连接失败：" + friendlyError(e), "err");
+          stEl.textContent = "失败";
+          stEl.className = "badge off";
+        }
       });
-      connected = true;
-      stEl.textContent = "已连接";
-      stEl.className = "badge on";
-      log("通道就绪 RX=" + CH_RX.slice(-12) + " TX=" + CH_TX.slice(-12), "ok");
-    }).catch(function(e){
-      stEl.textContent = "失败";
-      stEl.className = "badge off";
-      log("连接失败：" + e.message, "err");
-    });
-  };
+  }
+
+  $("btnConn").onclick = function(){ pickAndConnect(true); };
+  $("btnScanAll").onclick = function(){ pickAndConnect(false); };
 
   function refreshStat(){
     var bytes = strBytes($("txt").value).length;
